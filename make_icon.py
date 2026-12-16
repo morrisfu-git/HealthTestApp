@@ -33,7 +33,7 @@ def heart_points(cx, cy, scale, rot_deg):
                     cy + x * math.sin(rot) + y * math.cos(rot)))
     return pts
 
-d.polygon(heart_points(512 * S, 505 * S, 18.5 * S, -8), fill=(255, 255, 255, 255))
+d.polygon(heart_points(512 * S, 505 * S, 18.5 * S, 0), fill=(255, 255, 255, 255))
 
 # One clean coral ECG line across the heart
 ecg = [(150, 545), (360, 545), (425, 455), (490, 640), (555, 420),
@@ -46,5 +46,5 @@ for x, y in (ecg[0], ecg[-1]):
 
 out = img.convert("RGB").resize((1024, 1024), Image.LANCZOS)
 out.save("HealthTestApp/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png")
-out.save("/home/hatch/workspace/proactivity/testflight-prep/AppIcon-clean-v3.png")
+out.save("/home/hatch/workspace/proactivity/testflight-prep/AppIcon-original-redline-v4.png")
 print("icon written")
