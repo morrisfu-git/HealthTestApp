@@ -1,0 +1,64 @@
+# 免費側載用：未簽名 device IPA（2026-12-16 預先準備，尚未啟用）
+# 啟用方式：由老闆在 GitHub 網頁新增 .github/workflows/unsigned-ipa.yml 並貼上本檔內容
+# （Muse 的 GitHub App 無法寫 workflow 檔）。
+# 產物 HealthTestApp-unsigned.ipa 下載到 Windows 後，用 Sideloadly 或 AltStore
+# 以免費 Apple ID 簽名安裝到 iPhone（效期 7 天，需定期重新簽名）。
+
+name: Unsigned IPA Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unsigned-ipa
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build unsigned device app
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project HealthTestApp.xcodeproj \
+            -scheme HealthTestApp \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            DEVELOPMENT_TEAM="" \
+            2>&1 | tee build.log || { tail -50 build.log | while IFS= read -r line; do echo "::error::$line"; done; exit 1; }
+
+      - name: Package unsigned IPA
+        run: |
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/HealthTestApp.app"
+          test -d "$APP_PATH"
+          rm -rf build/IPA
+          mkdir -p build/IPA/Payload
+          cp -R "$APP_PATH" build/IPA/Payload/
+          cd build/IPA
+          zip -qry ../HealthTestApp-unsigned.ipa Payload
+          ls -lh ../HealthTestApp-unsigned.ipa
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: HealthTestApp-unsigned-ipa
+          path: build/HealthTestApp-unsigned.ipa
+          if-no-files-found: error
