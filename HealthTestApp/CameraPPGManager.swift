@@ -1,5 +1,7 @@
 import AVFoundation
+import Combine
 import Foundation
+import QuartzCore
 
 /// 相機 PPG 心率估算：手指覆蓋後鏡頭與閃光燈，分析紅色通道亮度變化。
 /// 這是測試用估算，不是醫療量測。
