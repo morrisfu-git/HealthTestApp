@@ -1,0 +1,115 @@
+# TestFlight 上傳 workflow 草稿（2026-12-16 預先準備，尚未啟用）
+# 啟用方式：註冊付費開發者帳號後，由老闆在 GitHub 網頁把本檔內容
+# 貼到 .github/workflows/testflight.yml（Muse 的 GitHub App 無法寫 workflow 檔）。
+# 需要先在 repo Settings > Secrets and variables > Actions 設定四個 secrets：
+#   APPLE_TEAM_ID    開發者帳號的 Team ID（10 碼）
+#   ASC_KEY_ID       App Store Connect API key 的 Key ID
+#   ASC_ISSUER_ID    App Store Connect API key 的 Issuer ID
+#   ASC_PRIVATE_KEY  .p8 私鑰檔案的完整內容（只填進 GitHub Secrets，不要貼到對話）
+# 路線：自動簽章 + ASC API key（Admin 角色 team key），Xcode 自行取得憑證與 profile。
+# 前置條件：App ID com.morrisfu.healthtestapp 已在開發者網站建立並勾選 HealthKit，
+#           App Store Connect 已建立對應 app record。
+
+name: TestFlight Upload
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testflight
+  cancel-in-progress: false
+
+jobs:
+  upload:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install App Store Connect API key
+        env:
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+        run: |
+          mkdir -p ~/private_keys
+          printf '%s' "$ASC_PRIVATE_KEY" > ~/private_keys/AuthKey_${ASC_KEY_ID}.p8
+          chmod 600 ~/private_keys/AuthKey_${ASC_KEY_ID}.p8
+
+      - name: Archive (automatic signing)
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project HealthTestApp.xcodeproj \
+            -scheme HealthTestApp \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/HealthTestApp.xcarchive \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath ~/private_keys/AuthKey_${ASC_KEY_ID}.p8 \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            2>&1 | tee archive.log
+
+      - name: Write ExportOptions.plist
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          cat > build/ExportOptions.plist <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store-connect</string>
+            <key>destination</key>
+            <string>upload</string>
+            <key>teamID</key>
+            <string>${APPLE_TEAM_ID}</string>
+            <key>signingStyle</key>
+            <string>automatic</string>
+            <key>uploadSymbols</key>
+            <true/>
+            <key>manageAppVersionAndBuildNumber</key>
+            <false/>
+          </dict>
+          </plist>
+          PLIST
+
+      - name: Export and upload to App Store Connect
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -o pipefail
+          xcodebuild -exportArchive \
+            -archivePath build/HealthTestApp.xcarchive \
+            -exportOptionsPlist build/ExportOptions.plist \
+            -exportPath build/export \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath ~/private_keys/AuthKey_${ASC_KEY_ID}.p8 \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            2>&1 | tee export.log
+
+      - name: Show failure log tail
+        if: failure()
+        run: |
+          for f in archive.log export.log; do
+            if [ -f "$f" ]; then
+              echo "::error::Last 50 lines of $f"
+              tail -n 50 "$f" | while IFS= read -r line; do echo "::error::$line"; done
+            fi
+          done
