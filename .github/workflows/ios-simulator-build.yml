@@ -25,14 +25,18 @@ jobs:
 
       - name: Build for iOS Simulator (unsigned)
         run: |
+          set -o pipefail
           xcodebuild build \
             -project HealthTestApp.xcodeproj \
             -scheme HealthTestApp \
             -configuration Debug \
             -sdk iphonesimulator \
-            -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee build.log || {
+              echo "::error::Build failed, last log lines:"
+              tail -50 build.log | while IFS= read -r line; do echo "::error::$line"; done
+              exit 1
+            }
 
       - name: Package simulator app
         run: |
