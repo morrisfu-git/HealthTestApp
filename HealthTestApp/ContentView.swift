@@ -57,6 +57,26 @@ struct ContentView: View {
                         .foregroundStyle(.secondary)
                     if ppg.isMeasuring {
                         ProgressView(value: ppg.progress)
+                        HStack {
+                            Text("閃光燈")
+                            Spacer()
+                            Text(ppg.torchOn ? "已開啟" : "未開啟")
+                                .foregroundStyle(ppg.torchOn ? .green : .red)
+                        }
+                        HStack {
+                            Text("即時訊號（紅色亮度）")
+                            Spacer()
+                            Text(String(format: "%.3f", ppg.liveRedValue))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        HStack {
+                            Text("已收集樣本")
+                            Spacer()
+                            Text("\(ppg.sampleCount)")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
                     }
                     HStack {
                         Text("估算心率")

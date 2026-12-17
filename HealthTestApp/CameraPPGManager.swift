@@ -11,6 +11,9 @@ final class CameraPPGManager: NSObject, ObservableObject {
     @Published var progress: Double = 0
     @Published var estimatedBPM: Double?
     @Published var signalQuality = "尚未量測"
+    @Published var torchOn = false
+    @Published var liveRedValue: Double = 0
+    @Published var sampleCount = 0
     @Published var statusMessage = "iPhone 13 請用下方主鏡頭（Wide）：食指指腹輕覆下方鏡頭與閃光燈，保持不動 30 秒"
 
     private let session = AVCaptureSession()
@@ -26,6 +29,9 @@ final class CameraPPGManager: NSObject, ObservableObject {
         estimatedBPM = nil
         progress = 0
         samples = []
+        torchOn = false
+        liveRedValue = 0
+        sampleCount = 0
         signalQuality = "量測中"
         statusMessage = "量測中，請保持手指不動、不要用力壓"
 
@@ -72,18 +78,61 @@ final class CameraPPGManager: NSObject, ObservableObject {
             }
             self.session.commitConfiguration()
 
-            if let camera = self.device, camera.hasTorch {
-                try? camera.lockForConfiguration()
-                camera.torchMode = .on
-                camera.unlockForConfiguration()
-            }
-
             self.startTime = CACurrentMediaTime()
             self.session.startRunning()
 
+            // 閃光燈必須在 session 啟動後開啟，啟動前設定會被系統重置
+            let torchOK = self.turnTorchOn()
+            self.lockExposureForPPG()
+
             Task { @MainActor in
                 self.isMeasuring = true
+                self.torchOn = torchOK
+                if !torchOK {
+                    self.statusMessage = "閃光燈開啟失敗，請確認沒有其他 APP 占用相機後重測"
+                }
             }
+        }
+    }
+
+    /// 開啟閃光燈並確認真的亮了；失敗時延遲重試一次。
+    private func turnTorchOn() -> Bool {
+        guard let camera = device, camera.hasTorch, camera.isTorchAvailable else { return false }
+        for attempt in 0..<2 {
+            if attempt > 0 { Thread.sleep(forTimeInterval: 0.5) }
+            do {
+                try camera.lockForConfiguration()
+                try camera.setTorchModeOn(level: 1.0)
+                camera.unlockForConfiguration()
+            } catch {
+                continue
+            }
+            if camera.isTorchActive { return true }
+        }
+        return camera.isTorchActive
+    }
+
+    /// 鎖定曝光/對焦/白平衡，避免自動曝光把手指畫面洗白、脈搏訊號消失。
+    private func lockExposureForPPG() {
+        guard let camera = device else { return }
+        do {
+            try camera.lockForConfiguration()
+            if camera.isFocusModeSupported(.locked) { camera.focusMode = .locked }
+            if camera.isWhiteBalanceModeSupported(.locked) { camera.whiteBalanceMode = .locked }
+            if camera.isExposureModeSupported(.custom) {
+                let format = camera.activeFormat
+                let iso = min(max(format.minISO, 50), format.maxISO)
+                camera.setExposureModeCustom(
+                    duration: CMTimeMake(value: 1, timescale: 60),
+                    iso: iso,
+                    completionHandler: nil
+                )
+            } else if camera.isExposureModeSupported(.locked) {
+                camera.exposureMode = .locked
+            }
+            camera.unlockForConfiguration()
+        } catch {
+            // 鎖定失敗不中斷量測，維持自動曝光
         }
     }
 
@@ -99,6 +148,7 @@ final class CameraPPGManager: NSObject, ObservableObject {
         }
 
         isMeasuring = false
+        torchOn = false
         if cancelled {
             statusMessage = "已取消量測"
             signalQuality = "尚未量測"
@@ -213,6 +263,8 @@ extension CameraPPGManager: AVCaptureVideoDataOutputSampleBufferDelegate {
         Task { @MainActor in
             guard self.isMeasuring else { return }
             self.samples.append((time: now, value: redMean))
+            self.liveRedValue = redMean
+            self.sampleCount = self.samples.count
             let elapsed = now - self.startTime
             self.progress = min(1, elapsed / self.duration)
             if elapsed >= self.duration {
