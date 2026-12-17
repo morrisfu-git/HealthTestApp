@@ -159,71 +159,89 @@ final class CameraPPGManager: NSObject, ObservableObject {
     }
 
     private func analyze() {
-        guard samples.count > 300 else {
+        // 丟掉前 3 秒（手指剛放上、曝光穩定中），其餘重新取樣成均勻 30 Hz
+        let usable = samples.filter { $0.time - startTime >= 3 }
+        guard usable.count > 300, let first = usable.first, let last = usable.last,
+              last.time - first.time > 15 else {
             signalQuality = "訊號不足"
             statusMessage = "樣本太少，請確認手指完全覆蓋鏡頭後重測"
             return
         }
-
-        // 去除緩慢漂移：減去移動平均
-        let values = samples.map(\.value)
-        let window = 45
-        var detrended: [Double] = []
-        detrended.reserveCapacity(values.count)
-        for i in values.indices {
-            let lo = max(0, i - window)
-            let hi = min(values.count - 1, i + window)
-            let slice = values[lo...hi]
-            let mean = slice.reduce(0, +) / Double(slice.count)
-            detrended.append(values[i] - mean)
+        let fps = 30.0
+        let count = Int((last.time - first.time) * fps)
+        var signal: [Double] = []
+        signal.reserveCapacity(count)
+        var idx = 0
+        for i in 0..<count {
+            let t = first.time + Double(i) / fps
+            while idx + 1 < usable.count && usable[idx + 1].time < t { idx += 1 }
+            let a = usable[idx]
+            let b = usable[min(idx + 1, usable.count - 1)]
+            let span = max(b.time - a.time, 0.0001)
+            let ratio = min(max((t - a.time) / span, 0), 1)
+            signal.append(a.value + (b.value - a.value) * ratio)
         }
 
-        let mean = detrended.reduce(0, +) / Double(detrended.count)
-        let variance = detrended.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(detrended.count)
-        let std = sqrt(variance)
-        guard std > 0.0001 else {
+        // 去除緩慢漂移：減去 2 秒移動平均，再做 5 點平滑
+        let window = 30
+        var detrended: [Double] = []
+        detrended.reserveCapacity(signal.count)
+        var runningSum = 0.0
+        for i in signal.indices {
+            runningSum += signal[i]
+            if i - window * 2 - 1 >= 0 { runningSum -= signal[i - window * 2 - 1] }
+            let lo = max(0, i - window * 2)
+            detrended.append(signal[i] - runningSum / Double(i - lo + 1))
+        }
+        var smoothed: [Double] = []
+        for i in detrended.indices {
+            let lo = max(0, i - 2), hi = min(detrended.count - 1, i + 2)
+            smoothed.append(detrended[lo...hi].reduce(0, +) / Double(hi - lo + 1))
+        }
+
+        let mean = smoothed.reduce(0, +) / Double(smoothed.count)
+        let variance = smoothed.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Double(smoothed.count)
+        guard variance > 1e-10 else {
             signalQuality = "訊號太弱"
             statusMessage = "找不到脈搏訊號，請調整手指位置後重測"
             return
         }
 
-        // 峰值偵測：高於 0.5 個標準差、間隔至少 0.4 秒（上限 150 bpm）
-        var peakTimes: [Double] = []
-        for i in 1..<(detrended.count - 1) {
-            let v = detrended[i]
-            guard v > std * 0.5, v >= detrended[i - 1], v >= detrended[i + 1] else { continue }
-            let t = samples[i].time
-            if let last = peakTimes.last, t - last < 0.4 { continue }
-            peakTimes.append(t)
+        // 自相關找週期：lag 12...45（40...150 bpm），比數峰值穩定
+        let minLag = 12, maxLag = 45
+        var correlations: [Double] = []
+        for lag in minLag...maxLag {
+            var sum = 0.0
+            for i in 0..<(smoothed.count - lag) {
+                sum += (smoothed[i] - mean) * (smoothed[i + lag] - mean)
+            }
+            correlations.append(sum / Double(smoothed.count - lag) / variance)
         }
-
-        guard peakTimes.count >= 10 else {
+        guard let bestOffset = correlations.indices.max(by: { correlations[$0] < correlations[$1] }) else {
             signalQuality = "訊號不穩"
-            statusMessage = "有效心跳太少，請保持不動並重測"
+            statusMessage = "無法估算，請重測"
+            return
+        }
+        let bestCorrelation = correlations[bestOffset]
+        guard bestCorrelation > 0.25 else {
+            signalQuality = "訊號不穩"
+            statusMessage = "脈搏訊號不夠規律，請保持不動並重測"
             return
         }
 
-        var intervals: [Double] = []
-        for i in 1..<peakTimes.count {
-            let interval = peakTimes[i] - peakTimes[i - 1]
-            if interval >= 0.4 && interval <= 1.5 {
-                intervals.append(interval)
+        // 拋物線內插，讓週期估計細於一個取樣點
+        var lagEstimate = Double(minLag + bestOffset)
+        if bestOffset > 0 && bestOffset < correlations.count - 1 {
+            let y0 = correlations[bestOffset - 1]
+            let y1 = correlations[bestOffset]
+            let y2 = correlations[bestOffset + 1]
+            let denom = y0 - 2 * y1 + y2
+            if denom != 0 {
+                lagEstimate += 0.5 * (y0 - y2) / denom
             }
         }
-        guard intervals.count >= 8 else {
-            signalQuality = "訊號不穩"
-            statusMessage = "心跳間隔不穩，請重測"
-            return
-        }
-
-        let sorted = intervals.sorted()
-        let median = sorted[sorted.count / 2]
-        estimatedBPM = 60.0 / median
-
-        let intervalMean = intervals.reduce(0, +) / Double(intervals.count)
-        let intervalStd = sqrt(intervals.reduce(0) { $0 + ($1 - intervalMean) * ($1 - intervalMean) } / Double(intervals.count))
-        let cv = intervalMean > 0 ? intervalStd / intervalMean : 1
-        signalQuality = cv < 0.08 ? "良好" : (cv < 0.15 ? "普通" : "不穩，建議重測")
+        estimatedBPM = 60.0 * fps / lagEstimate
+        signalQuality = bestCorrelation > 0.6 ? "良好" : (bestCorrelation > 0.4 ? "普通" : "不穩，建議重測")
         statusMessage = "估算完成，請與 Apple Watch 心率比對"
         progress = 1
     }
