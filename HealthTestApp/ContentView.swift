@@ -21,6 +21,7 @@ struct ContentView: View {
                 Section("Apple Watch / HealthKit") {
                     metricRow(title: "心率", value: health.latestHeartRate, unit: "bpm", date: health.latestHeartRateDate)
                     metricRow(title: "呼吸率（睡眠）", value: health.latestRespiratoryRate, unit: "次/分", date: health.latestRespiratoryRateDate)
+                    metricRow(title: "血氧（Apple Watch）", value: health.latestOxygenSaturation, unit: "%", date: health.latestOxygenSaturationDate)
                     if let systolic = health.latestSystolic, let diastolic = health.latestDiastolic {
                         HStack {
                             Text("血壓")
