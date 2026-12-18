@@ -217,7 +217,15 @@ final class CameraPPGManager: NSObject, ObservableObject {
             }
             correlations.append(sum / Double(smoothed.count - lag) / variance)
         }
-        guard let bestOffset = correlations.indices.max(by: { correlations[$0] < correlations[$1] }) else {
+        // 自相關在最短 lag 必然最高（訊號與自己最像），直接取全域最大值會誤判成最高心率。
+        // 正確作法：先找第一個波谷，再取波谷之後的最高峰，那才是心跳週期。
+        var troughOffset = 0
+        while troughOffset + 1 < correlations.count && correlations[troughOffset + 1] < correlations[troughOffset] {
+            troughOffset += 1
+        }
+        let searchRange = troughOffset..<correlations.count
+        guard let bestOffset = searchRange.max(by: { correlations[$0] < correlations[$1] }),
+              bestOffset > troughOffset else {
             signalQuality = "訊號不穩"
             statusMessage = "無法估算，請重測"
             return
