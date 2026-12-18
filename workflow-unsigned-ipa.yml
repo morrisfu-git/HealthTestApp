@@ -45,6 +45,12 @@ jobs:
             DEVELOPMENT_TEAM="" \
             2>&1 | tee build.log || { tail -50 build.log | while IFS= read -r line; do echo "::error::$line"; done; exit 1; }
 
+      - name: Embed entitlements template (ad-hoc sign)
+        run: |
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/HealthTestApp.app"
+          codesign --force --sign - --entitlements HealthTestApp/HealthTestApp.entitlements "$APP_PATH"
+          codesign -d --entitlements :- "$APP_PATH" || true
+
       - name: Package unsigned IPA
         run: |
           APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/HealthTestApp.app"
